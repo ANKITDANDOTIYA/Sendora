@@ -4,16 +4,21 @@ import { useState, useCallback, useEffect } from "react";
 import { useParams } from "next/navigation";
 import { SettingsIcon, UserPlusIcon } from "mage-icons-react/bulk";
 import { RefreshIcon } from "mage-icons-react/stroke";
+import { Users } from "lucide-react";
 import useSWR from "swr";
 import useSWRMutation from "swr/mutation";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import fetcher from "@/lib/fetcher";
 import { post, patch } from "@/lib/apis";
+import { revalidateCampaignLeads } from "@/lib/revalidate-leads";
 import KanbanBoard from "@/components/campaigns/crm/kanban-board";
 import StageManager from "@/components/campaigns/crm/stage-manager";
 import DealDetailPanel from "@/components/campaigns/crm/deal-detail-panel";
 import AddLeadDialog from "@/components/campaigns/add-lead-dialog";
+import AddExistingLeadsDialog from "@/components/campaigns/crm/add-existing-leads-dialog";
+
+const EMPTY_ARRAY = [];
 
 export default function CampaignCRMPage() {
   const params = useParams();
@@ -23,10 +28,11 @@ export default function CampaignCRMPage() {
   const [selectedDeal, setSelectedDeal] = useState(null);
   const [stageManagerOpen, setStageManagerOpen] = useState(false);
   const [addLeadDialogOpen, setAddLeadDialogOpen] = useState(false);
+  const [addExistingLeadsOpen, setAddExistingLeadsOpen] = useState(false);
 
   // Fetch stages
   const {
-    data: stages = [],
+    data: stages = EMPTY_ARRAY,
     mutate: mutateStages,
     isLoading: stagesLoading,
   } = useSWR(
@@ -36,7 +42,7 @@ export default function CampaignCRMPage() {
 
   // Fetch deals
   const {
-    data: deals = [],
+    data: deals = EMPTY_ARRAY,
     mutate: mutateDeals,
     isLoading: dealsLoading,
   } = useSWR(
@@ -45,7 +51,7 @@ export default function CampaignCRMPage() {
   );
 
   // Fetch activities for selected deal
-  const { data: activities = [], mutate: mutateActivities } = useSWR(
+  const { data: activities = EMPTY_ARRAY, mutate: mutateActivities } = useSWR(
     selectedDeal ? `/api/crm/activities?deal=${selectedDeal.id}` : null,
     fetcher,
   );
@@ -181,7 +187,7 @@ export default function CampaignCRMPage() {
     [deals],
   );
 
-  const handleDragOver = useCallback(() => {}, []);
+  const handleDragOver = useCallback(() => { }, []);
 
   const handleDragEnd = useCallback(
     (event) => {
@@ -231,7 +237,7 @@ export default function CampaignCRMPage() {
     seedStages({ campaign: campaignId });
   };
 
-  // After a lead is added via the dialog, create a CRM deal for only that lead
+  // After a new lead is added via AddLeadDialog, create a CRM deal for only that lead
   const handleLeadAdded = useCallback(
     async ({ email }) => {
       if (stages.length === 0 || !email) return;
@@ -244,12 +250,24 @@ export default function CampaignCRMPage() {
           },
         });
         mutateDeals();
-      } catch {
-        // Best-effort, lead was already added
+      } catch (error) {
+        if (error?.response?.status === 409) {
+          toast.info(
+            error.response?.data?.message ||
+            "This lead already has a CRM deal in this campaign.",
+          );
+          mutateDeals();
+        }
       }
     },
     [stages, campaignId, mutateDeals],
   );
+
+  // After existing campaign leads are added to CRM, refresh deals and campaign caches
+  const handleExistingLeadsAdded = useCallback(() => {
+    mutateDeals();
+    revalidateCampaignLeads(campaignId);
+  }, [campaignId, mutateDeals]);
 
   const isLoading = stagesLoading || dealsLoading;
 
@@ -280,14 +298,22 @@ export default function CampaignCRMPage() {
             {deals.length} deal{deals.length !== 1 ? "s" : ""} in pipeline
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAddExistingLeadsOpen(true)}
+          >
+            <Users className="w-3.5 h-3.5 mr-1.5" />
+            Add Existing Leads
+          </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={() => setAddLeadDialogOpen(true)}
           >
             <UserPlusIcon className="w-3.5 h-3.5 mr-1.5" />
-            Add Lead
+            Add New Lead
           </Button>
           <Button
             variant="outline"
@@ -340,12 +366,22 @@ export default function CampaignCRMPage() {
         onDelete={handleDeleteStage}
       />
 
-      {/* Add Lead Dialog */}
+      {/* Add New Lead Dialog */}
       <AddLeadDialog
         open={addLeadDialogOpen}
         setOpen={setAddLeadDialogOpen}
         campaign={campaignId}
         onSuccess={handleLeadAdded}
+      />
+
+      {/* Add Existing Leads Dialog */}
+      <AddExistingLeadsDialog
+        open={addExistingLeadsOpen}
+        setOpen={setAddExistingLeadsOpen}
+        campaignId={campaignId}
+        stages={stages}
+        existingDeals={deals}
+        onSuccess={handleExistingLeadsAdded}
       />
 
       {/* Deal Detail Panel */}

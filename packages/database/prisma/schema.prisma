@@ -264,6 +264,7 @@ model CrmDeal {
 
   activities CrmActivity[]
 
+  @@unique([leadId])
   @@map("crm_deals")
 }
 
