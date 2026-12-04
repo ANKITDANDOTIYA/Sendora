@@ -5,11 +5,20 @@ import { useParams } from "next/navigation";
 import { SettingsIcon, UserPlusIcon } from "mage-icons-react/bulk";
 import { RefreshIcon } from "mage-icons-react/stroke";
 import { Users } from "lucide-react";
-import useSWR from "swr";
+import useSWR, { mutate as globalMutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
 import fetcher from "@/lib/fetcher";
+import instance from "@/lib/axios";
 import { post, patch } from "@/lib/apis";
 import { revalidateCampaignLeads } from "@/lib/revalidate-leads";
 import KanbanBoard from "@/components/campaigns/crm/kanban-board";
@@ -29,6 +38,8 @@ export default function CampaignCRMPage() {
   const [stageManagerOpen, setStageManagerOpen] = useState(false);
   const [addLeadDialogOpen, setAddLeadDialogOpen] = useState(false);
   const [addExistingLeadsOpen, setAddExistingLeadsOpen] = useState(false);
+  const [dealToRemove, setDealToRemove] = useState(null);
+  const [isRemovingDeal, setIsRemovingDeal] = useState(false);
 
   // Fetch stages
   const {
@@ -269,6 +280,62 @@ export default function CampaignCRMPage() {
     revalidateCampaignLeads(campaignId);
   }, [campaignId, mutateDeals]);
 
+  const handleRequestRemoveDeal = useCallback((deal) => {
+    setDealToRemove(deal);
+  }, []);
+
+  const handleConfirmRemoveDeal = useCallback(async () => {
+    if (!dealToRemove || isRemovingDeal) return;
+
+    const targetDeal = dealToRemove;
+    const targetLead = targetDeal.expand?.lead;
+    const leadLabel = targetLead?.name || targetLead?.email || "this lead";
+
+    setIsRemovingDeal(true);
+    try {
+      await instance.delete(
+        `/api/crm/deals/${targetDeal.id}?campaign=${campaignId}`,
+      );
+
+      mutateDeals(
+        (current) =>
+          Array.isArray(current)
+            ? current.filter((d) => d.id !== targetDeal.id)
+            : current,
+        false,
+      );
+      if (selectedDeal?.id === targetDeal.id) {
+        setSelectedDeal(null);
+      }
+      if (activeDeal?.id === targetDeal.id) {
+        setActiveDeal(null);
+      }
+      globalMutate(`/api/crm/activities?deal=${targetDeal.id}`, EMPTY_ARRAY, false);
+      mutateDeals();
+      revalidateCampaignLeads(campaignId);
+
+      toast.success(`Removed ${leadLabel} from CRM deals`);
+      setDealToRemove(null);
+    } catch (error) {
+      if (error?.response?.status === 404) {
+        if (selectedDeal?.id === targetDeal.id) {
+          setSelectedDeal(null);
+        }
+        mutateDeals();
+        revalidateCampaignLeads(campaignId);
+        toast.info("This deal was already removed from CRM.");
+        setDealToRemove(null);
+      } else {
+        toast.error(
+          error?.response?.data?.message ||
+            "Failed to remove lead from CRM deals",
+        );
+      }
+    } finally {
+      setIsRemovingDeal(false);
+    }
+  }, [dealToRemove, isRemovingDeal, campaignId, mutateDeals, selectedDeal, activeDeal]);
+
   const isLoading = stagesLoading || dealsLoading;
 
   // Empty state - no stages
@@ -353,6 +420,7 @@ export default function CampaignCRMPage() {
           onDragOver={handleDragOver}
           onDragEnd={handleDragEnd}
           onDealClick={handleDealClick}
+          onRemoveDeal={handleRequestRemoveDeal}
         />
       )}
 
@@ -393,7 +461,58 @@ export default function CampaignCRMPage() {
         activities={activities}
         onStageChange={handlePanelStageChange}
         onAddActivity={handleAddActivity}
+        onRemoveDeal={handleRequestRemoveDeal}
       />
+
+      {/* Confirm Remove Deal Dialog */}
+      <Dialog
+        open={!!dealToRemove}
+        onOpenChange={(open) => {
+          if (!open && !isRemovingDeal) setDealToRemove(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[440px] bg-white">
+          <DialogHeader>
+            <DialogTitle>Remove Lead from CRM Deals</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to remove{" "}
+              <strong className="text-black">
+                {dealToRemove?.expand?.lead?.name ||
+                  dealToRemove?.expand?.lead?.email ||
+                  "this lead"}
+              </strong>
+              {dealToRemove?.expand?.lead?.name &&
+              dealToRemove?.expand?.lead?.email
+                ? ` (${dealToRemove.expand.lead.email})`
+                : ""}{" "}
+              from the CRM pipeline?
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-xs text-gray-600">
+            This removes the CRM deal and its CRM activity timeline. The lead
+            will remain in this campaign and can be re-added later via{" "}
+            <strong>Add Existing Leads</strong>.
+          </p>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDealToRemove(null)}
+              disabled={isRemovingDeal}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirmRemoveDeal}
+              disabled={isRemovingDeal}
+            >
+              {isRemovingDeal ? "Removing..." : "Remove Deal"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

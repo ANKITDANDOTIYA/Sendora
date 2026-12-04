@@ -7,7 +7,7 @@ import {
 } from "@dnd-kit/sortable";
 import KanbanCard from "./kanban-card";
 
-export default function KanbanColumn({ stage, deals, onDealClick }) {
+export default function KanbanColumn({ stage, deals, onDealClick, onRemoveDeal }) {
   const { setNodeRef, isOver } = useDroppable({
     id: stage.id,
     data: { type: "column", stage },
@@ -47,6 +47,7 @@ export default function KanbanColumn({ stage, deals, onDealClick }) {
               key={deal.id}
               deal={deal}
               onClick={() => onDealClick(deal)}
+              onRemove={onRemoveDeal}
             />
           ))}
         </SortableContext>

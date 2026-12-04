@@ -11,6 +11,7 @@ import {
   DotsHorizontalSquareIcon,
   AeroplaneIcon,
   CancelIcon,
+  Trash2Icon,
 } from "mage-icons-react/bulk";
 import { ArrowRightIcon } from "mage-icons-react/stroke";
 import { LinkedinIcon } from "mage-icons-react/social-color";
@@ -74,6 +75,7 @@ export default function DealDetailPanel({
   activities,
   onStageChange,
   onAddActivity,
+  onRemoveDeal,
 }) {
   const [activityType, setActivityType] = useState("NOTE");
   const [activityDescription, setActivityDescription] = useState("");
@@ -167,21 +169,35 @@ export default function DealDetailPanel({
               </Select>
             </div>
 
-            {/* Lead email status */}
-            <div className="mt-3 flex gap-3 text-xs text-gray-500">
-              <div>
-                <span className="font-medium text-gray-700">Status:</span>{" "}
-                {lead?.status || "PENDING"}
+            {/* Lead email status & remove action */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+              <div className="flex gap-3">
+                <div>
+                  <span className="font-medium text-gray-700">Status:</span>{" "}
+                  {lead?.status || "PENDING"}
+                </div>
+                <div>
+                  <span className="font-medium text-gray-700">Stage:</span>{" "}
+                  {lead?.stage || 0}/
+                  {lead?.expand?.campaign?.max_stage_count || "-"}
+                </div>
+                <div>
+                  <span className="font-medium text-gray-700">Opened:</span>{" "}
+                  {lead?.opened ? "Yes" : "No"}
+                </div>
               </div>
-              <div>
-                <span className="font-medium text-gray-700">Stage:</span>{" "}
-                {lead?.stage || 0}/
-                {lead?.expand?.campaign?.max_stage_count || "-"}
-              </div>
-              <div>
-                <span className="font-medium text-gray-700">Opened:</span>{" "}
-                {lead?.opened ? "Yes" : "No"}
-              </div>
+              {onRemoveDeal && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => onRemoveDeal(deal)}
+                >
+                  <Trash2Icon className="w-3.5 h-3.5 mr-1" />
+                  Remove from CRM
+                </Button>
+              )}
             </div>
           </div>
 

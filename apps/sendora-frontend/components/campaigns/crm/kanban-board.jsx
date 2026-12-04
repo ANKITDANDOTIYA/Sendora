@@ -25,6 +25,7 @@ export default function KanbanBoard({
   onDragOver,
   onDragEnd,
   onDealClick,
+  onRemoveDeal,
 }) {
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -57,6 +58,7 @@ export default function KanbanBoard({
             stage={stage}
             deals={dealsByStage[stage.id] || []}
             onDealClick={onDealClick}
+            onRemoveDeal={onRemoveDeal}
           />
         ))}
       </div>

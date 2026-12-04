@@ -2,9 +2,14 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { DotsSquareIcon, EmailIcon, UserIcon } from "mage-icons-react/bulk";
+import { DotsSquareIcon, EmailIcon, Trash2Icon, UserIcon } from "mage-icons-react/bulk";
 
-export default function KanbanCard({ deal, onClick, isOverlay = false }) {
+export default function KanbanCard({
+  deal,
+  onClick,
+  onRemove,
+  isOverlay = false,
+}) {
   const {
     attributes,
     listeners,
@@ -59,15 +64,34 @@ export default function KanbanCard({ deal, onClick, isOverlay = false }) {
           </div>
         </div>
 
-        {/* Drag handle */}
-        <button
-          {...attributes}
-          {...listeners}
-          className="p-0.5 text-gray-400 hover:text-gray-600 cursor-grab active:cursor-grabbing"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <DotsSquareIcon className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {!isOverlay && onRemove && (
+            <button
+              type="button"
+              title="Remove from CRM"
+              aria-label={`Remove ${name} from CRM`}
+              className="p-0.5 text-gray-400 hover:text-red-600 transition-colors"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove(deal);
+              }}
+            >
+              <Trash2Icon className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {/* Drag handle */}
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            className="p-0.5 text-gray-400 hover:text-gray-600 cursor-grab active:cursor-grabbing"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <DotsSquareIcon className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Status indicator */}

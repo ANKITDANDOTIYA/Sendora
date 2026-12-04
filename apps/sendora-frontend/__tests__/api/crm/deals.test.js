@@ -26,9 +26,14 @@ const mockTx = {
   },
   crmDeal: {
     findFirst: jest.fn(),
+    findUnique: jest.fn(),
     findMany: jest.fn(),
     create: jest.fn(),
     createMany: jest.fn(),
+    delete: jest.fn(),
+  },
+  crmActivity: {
+    deleteMany: jest.fn(),
   },
 };
 
@@ -66,6 +71,9 @@ const {
 const {
   POST: bulkCreateDeals,
 } = require("@/app/api/crm/deals/bulk-create/route.js");
+const {
+  DELETE: deleteCrmDeal,
+} = require("@/app/api/crm/deals/[id]/route.js");
 const {
   filterAvailableCampaignLeads,
   shapeCrmDeal,
@@ -520,5 +528,66 @@ describe("shapeCrmDeal", () => {
     expect(shaped.stage).toBe("stage-1");
     expect(shaped.expand.lead.name).toBe("Alice");
     expect(shaped.expand.stage.name).toBe("Email Added");
+  });
+});
+
+describe("DELETE /api/crm/deals/[id]", () => {
+  test("deletes deal activities and CrmDeal inside transaction while preserving CampaignEmail", async () => {
+    mockTx.crmDeal.findUnique.mockResolvedValue({
+      id: "deal-1",
+      leadId: "lead-1",
+      campaignId: "camp-1",
+    });
+    mockTx.crmActivity.deleteMany.mockResolvedValue({ count: 2 });
+    mockTx.crmDeal.delete.mockResolvedValue({ id: "deal-1" });
+
+    const { status, body } = await unwrap(
+      deleteCrmDeal(
+        makeGetRequest("http://localhost/api/crm/deals/deal-1?campaign=camp-1"),
+        { params: { id: "deal-1" } },
+      ),
+    );
+
+    expect(status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(body.deletedDealId).toBe("deal-1");
+    expect(body.leadId).toBe("lead-1");
+    expect(mockTx.crmActivity.deleteMany).toHaveBeenCalledWith({
+      where: { dealId: "deal-1" },
+    });
+    expect(mockTx.crmDeal.delete).toHaveBeenCalledWith({
+      where: { id: "deal-1" },
+    });
+  });
+
+  test("returns 404 when deal does not exist or belongs to a different campaign", async () => {
+    mockTx.crmDeal.findUnique.mockResolvedValue({
+      id: "deal-1",
+      leadId: "lead-1",
+      campaignId: "camp-other",
+    });
+
+    const { status, body } = await unwrap(
+      deleteCrmDeal(
+        makeGetRequest("http://localhost/api/crm/deals/deal-1?campaign=camp-1"),
+        { params: { id: "deal-1" } },
+      ),
+    );
+
+    expect(status).toBe(404);
+    expect(body.message).toMatch(/not found/i);
+    expect(mockTx.crmActivity.deleteMany).not.toHaveBeenCalled();
+    expect(mockTx.crmDeal.delete).not.toHaveBeenCalled();
+  });
+
+  test("removed lead becomes eligible again in filterAvailableCampaignLeads", () => {
+    const campaignLeads = [
+      { id: "lead-1", name: "Alice", email: "alice@test.com", crmDeals: [] },
+      { id: "lead-2", name: "Bob", email: "bob@test.com", crmDeals: [{ id: "deal-2" }] },
+    ];
+    const remainingDeals = [{ id: "deal-2", leadId: "lead-2", stage: "stage-1" }];
+
+    const eligible = filterAvailableCampaignLeads(campaignLeads, remainingDeals);
+    expect(eligible.map((l) => l.id)).toEqual(["lead-1"]);
   });
 });
