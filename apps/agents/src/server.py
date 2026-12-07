@@ -1,15 +1,21 @@
 """FastAPI server exposing the LangGraph ReAct agent."""
 
 import json
+import logging
+import uuid
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langsmith import traceable
 from pydantic import BaseModel
 
 from src.agent import graph
+from src.llm.exceptions import AIConfigurationError, AIProvidersUnavailableError
+from src.llm.provider_manager import get_provider_manager
 from src.state import AgentState
+
+logger = logging.getLogger("sendora.agents.server")
 
 app = FastAPI(title="Sendora Agents", version="0.1.0")
 
@@ -26,11 +32,13 @@ class ChatRequest(BaseModel):
 
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest):
+    correlation_id = uuid.uuid4().hex[:12]
     config = {
         "configurable": {
             "thread_id": req.thread_id,
             "auth_token": req.auth_token,
             "frontend_url": req.frontend_url,
+            "correlation_id": correlation_id,
         }
     }
     input_state = AgentState(messages=[HumanMessage(content=req.message)])
@@ -55,7 +63,20 @@ async def chat_stream(req: ChatRequest):
                     payload = {"type": "tool_end", "name": event["name"], "output": output}
                     yield f"data: {json.dumps(payload)}\n\n"
 
+        except AIProvidersUnavailableError as e:
+            logger.error(
+                "chat_stream_providers_unavailable correlation_id=%s error=%s",
+                correlation_id,
+                e,
+            )
+            err_msg = "AI services are temporarily unavailable. Please try again shortly."
+            yield f"data: {json.dumps({'type': 'error', 'content': err_msg})}\n\n"
+        except AIConfigurationError as e:
+            logger.error("chat_stream_config_error correlation_id=%s error=%s", correlation_id, e)
+            err_msg = "AI service configuration error. Contact support."
+            yield f"data: {json.dumps({'type': 'error', 'content': err_msg})}\n\n"
         except Exception as e:
+            logger.error("chat_stream_error correlation_id=%s error=%s", correlation_id, e)
             yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
 
         yield "data: [DONE]\n\n"
@@ -85,17 +106,32 @@ class ChatResponse(BaseModel):
 @app.post("/chat", response_model=ChatResponse)
 @traceable(name="chat_endpoint")
 async def chat(req: ChatRequest) -> ChatResponse:
+    correlation_id = uuid.uuid4().hex[:12]
     config = {
         "configurable": {
             "thread_id": req.thread_id,
             "auth_token": req.auth_token,
             "frontend_url": req.frontend_url,
+            "correlation_id": correlation_id,
         }
     }
-    result = await graph.ainvoke(
-        AgentState(messages=[HumanMessage(content=req.message)]),
-        config=config,
-    )
+    try:
+        result = await graph.ainvoke(
+            AgentState(messages=[HumanMessage(content=req.message)]),
+            config=config,
+        )
+    except AIProvidersUnavailableError as e:
+        logger.error("chat_providers_unavailable correlation_id=%s error=%s", correlation_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail="AI services are temporarily unavailable. Please try again shortly.",
+        ) from e
+    except AIConfigurationError as e:
+        logger.error("chat_config_error correlation_id=%s error=%s", correlation_id, e)
+        raise HTTPException(
+            status_code=503,
+            detail="AI service configuration error. Contact support.",
+        ) from e
 
     steps: list[Step] = []
     reply = ""
@@ -120,3 +156,12 @@ async def chat(req: ChatRequest) -> ChatResponse:
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/health/llm")
+async def llm_health():
+    """Expose centralized AI provider circuit-breaker and configuration state (no secrets)."""
+    return {
+        "status": "ok",
+        "llm": get_provider_manager().get_health_snapshot(),
+    }

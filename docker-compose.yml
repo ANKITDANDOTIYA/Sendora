@@ -58,6 +58,14 @@ services:
       - DATABASE_URL=${DATABASE_URL}
       - API_KEY=${API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-120b}
+      - AI_PRIMARY_PROVIDER=${AI_PRIMARY_PROVIDER:-gemini}
+      - AI_FALLBACK_PROVIDER=${AI_FALLBACK_PROVIDER:-groq}
+      - AI_FALLBACK_ENABLED=${AI_FALLBACK_ENABLED:-true}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - DODO_PAYMENTS_API_KEY=${DODO_PAYMENTS_API_KEY}
       - JWT_SECRET=${JWT_SECRET}
       # Server-side: used by /api/auth/google to verify Google ID tokens.
@@ -86,6 +94,14 @@ services:
       dockerfile: apps/agents/Dockerfile
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-120b}
+      - AI_PRIMARY_PROVIDER=${AI_PRIMARY_PROVIDER:-gemini}
+      - AI_FALLBACK_PROVIDER=${AI_FALLBACK_PROVIDER:-groq}
+      - AI_FALLBACK_ENABLED=${AI_FALLBACK_ENABLED:-true}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - BACKEND_URL=http://frontend:3000
       - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
       - LANGSMITH_PROJECT=${LANGSMITH_PROJECT:-}

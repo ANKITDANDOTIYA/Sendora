@@ -45,7 +45,6 @@ export function getGeminiClient() {
 const RETIRED_MODELS = new Set([
   "gemini-2.0-flash",
   "gemini-2.0-flash-exp",
-  "gemini-2.5-flash",
 ]);
 
 /**
