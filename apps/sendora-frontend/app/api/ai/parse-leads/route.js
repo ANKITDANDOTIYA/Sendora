@@ -1,3 +1,4 @@
+import { executeChatCompletionWithFallback } from "@/lib/llm/provider-manager";
 import { openai } from "@/lib/openai";
 import { NextResponse } from "next/server";
 
@@ -27,6 +28,15 @@ Rules:
 - When editing, pay attention to ordinal references like "the second lead", "lead #3", "the last one" etc.
 - If the user message doesn't seem to be about adding or editing leads, return {"leads": [], "message": "I can only help with adding leads to your list. Please describe the leads you'd like to add."}
 - Always return valid JSON only, no markdown fences`;
+
+function parseJsonResponse(rawContent) {
+  const cleaned = String(rawContent || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  return JSON.parse(cleaned);
+}
 
 export async function POST(request) {
   try {
@@ -58,22 +68,37 @@ export async function POST(request) {
 
     messages.push({ role: "user", content: message });
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages,
-      response_format: { type: "json_object" },
-      temperature: 0.3,
-    });
+    const hasGeminiOrGroq =
+      Boolean(process.env.GEMINI_API_KEY?.trim()) ||
+      Boolean(process.env.GROQ_API_KEY?.trim());
 
-    const content = response.choices[0].message.content;
-    const parsed = JSON.parse(content);
+    let response;
+    if (hasGeminiOrGroq) {
+      const result = await executeChatCompletionWithFallback({
+        operation: "parse_leads",
+        messages,
+        response_format: { type: "json_object" },
+        temperature: 0.3,
+      });
+      response = result.response;
+    } else {
+      response = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages,
+        response_format: { type: "json_object" },
+        temperature: 0.3,
+      });
+    }
+
+    const content = response.choices?.[0]?.message?.content;
+    const parsed = parseJsonResponse(content);
 
     return NextResponse.json(parsed);
   } catch (error) {
     console.error("[API] ai/parse-leads error:", error);
     return NextResponse.json(
       { error: error.message || "Failed to parse leads" },
-      { status: 500 },
+      { status: error?.status || 500 },
     );
   }
 }

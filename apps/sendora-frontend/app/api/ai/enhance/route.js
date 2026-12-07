@@ -1,4 +1,5 @@
-import { getGeminiClient, GEMINI_MODEL } from "@/lib/gemini";
+import { GEMINI_MODEL } from "@/lib/gemini";
+import { executeChatCompletionWithFallback } from "@/lib/llm/provider-manager";
 import prisma from "@/lib/prisma";
 import { jwtDecode } from "jwt-decode";
 import { NextResponse } from "next/server";
@@ -100,15 +101,11 @@ export async function POST(request) {
     );
   }
 
-  // ── Gemini enhancement ────────────────────────────────────────────────────
+  // ── Gemini primary -> Groq fallback enhancement ───────────────────────────
   let enhancedText;
   try {
-    const client = getGeminiClient();
-
-    console.log(`[enhance] Calling Gemini model=${GEMINI_MODEL} type=${type} userId=${currUser.userId}`);
-
-    const response = await client.chat.completions.create({
-      model: GEMINI_MODEL,
+    const { response, provider, model } = await executeChatCompletionWithFallback({
+      operation: `enhance:${type}`,
       messages: [
         { role: "system", content: PROMPTS[type] },
         { role: "user", content: text },
@@ -118,7 +115,10 @@ export async function POST(request) {
     enhancedText = response.choices?.[0]?.message?.content;
 
     if (!enhancedText) {
-      console.error("[enhance] Gemini returned an empty or malformed response", JSON.stringify(response));
+      console.error(
+        `[enhance] ${provider} (${model}) returned an empty or malformed response`,
+        JSON.stringify(response),
+      );
       return NextResponse.json(
         { error: "AI returned an empty response. Please try again." },
         { status: 502 },
@@ -154,10 +154,18 @@ export async function POST(request) {
     }
 
     if (aiError.status === 429) {
-      console.error("[enhance] Gemini rate limit exceeded (status=429):", aiError.message);
+      console.error("[enhance] AI rate limit exceeded (status=429):", aiError.message);
       return NextResponse.json(
         { error: "AI service is busy. Please wait a moment and try again." },
         { status: 429 },
+      );
+    }
+
+    if (aiError.status === 503) {
+      console.error("[enhance] AI services unavailable (status=503):", aiError.message);
+      return NextResponse.json(
+        { error: "AI services are temporarily unavailable. Please try again shortly." },
+        { status: 503 },
       );
     }
 

@@ -1,11 +1,9 @@
-"""ReAct agent wired with OpenAI and tool-calling.
+"""ReAct agent wired with centralized Gemini -> Groq fallback and tool-calling.
 
 The graph follows a Reason → Act → Observe loop:
   agent (LLM) → should_continue? → tools → agent → ...
 until the LLM produces a final response with no tool calls.
 """
-
-import os
 
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -16,6 +14,8 @@ from langgraph.prebuilt import ToolNode
 from langsmith import traceable
 
 import src.config  # noqa: F401  — loads .env
+from src.llm.provider_manager import get_provider_manager
+from src.llm.providers import RETIRED_GEMINI_MODELS
 from src.state import AgentState
 from src.tools import (
     add_lead_to_list,
@@ -104,26 +104,19 @@ tools = [
 ]
 
 
-RETIRED_MODELS = {"gemini-2.0-flash", "gemini-2.0-flash-exp", "gemini-2.5-flash"}
+RETIRED_MODELS = RETIRED_GEMINI_MODELS
 
 
 @traceable(run_type="llm", name="get_llm")
 def _get_llm():
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured")
-
-    model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-    if model in RETIRED_MODELS:
-        model = "gemini-3.8-flash"
-
-    return ChatOpenAI(
-        model=model,
-        api_key=api_key,
-        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    """Return the centralized resilient chat model (Gemini primary -> Groq fallback)."""
+    manager = get_provider_manager()
+    return manager.get_chat_model(
+        tools=tools,
         temperature=0,
-    ).bind_tools(tools)
+        operation_name="sendora_agent",
+        gemini_factory=ChatOpenAI,
+    )
 
 
 # -- Nodes -------------------------------------------------------------------
