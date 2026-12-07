@@ -68,10 +68,20 @@
 ### Lead Lists, Discovery & AI Workflows
 
 - **Lead Lists**: Organize prospects into reusable `LeadList` collections with CSV import/export (`papaparse`), inline editing, and campaign importing.
-- **Natural-Language Lead Extraction**: Parse unstructured lead descriptions into structured records via `POST /api/ai/parse-leads`.
+- **Natural-Language Lead Extraction**: Parse unstructured lead descriptions into structured records via `POST /api/ai/parse-leads` using the Gemini -> Groq fallback manager (with optional OpenAI fallback when neither key is configured).
 - **Background Enrichment & Domain Discovery**: Trigger.dev integration for asynchronous domain lead discovery (`POST /api/lead/find-from-domain`) and email enrichment (`POST /api/lead/enrich`).
-- **AI Pitch Enhancement**: Rewrite email copy (`POLITE`, `GRAMMAR`, `PROFESSIONAL`, `INFORMAL`, `HUMOUR`) via `POST /api/ai/enhance` powered by Google Gemini while preserving HTML tags and `{{...}}` placeholders.
-- **LangGraph AI Agent (`apps/agents`)**: FastAPI + LangGraph ReAct agent with SSE streaming (`/chat/stream`), persistent `AgentChatMessage` history, and tool-calling across campaigns, pitches, lead lists, contacts, inbox, credentials, and dashboard analytics.
+- **AI Pitch Enhancement**: Rewrite email copy (`POLITE`, `GRAMMAR`, `PROFESSIONAL`, `INFORMAL`, `HUMOUR`) via `POST /api/ai/enhance` with automatic Gemini -> Groq failover while preserving HTML tags and `{{...}}` placeholders.
+- **LangGraph AI Agent (`apps/agents`)**: FastAPI + LangGraph ReAct agent with SSE streaming (`/chat/stream`), synchronous fallback (`/chat`), LLM circuit-breaker diagnostics (`GET /health/llm`), persistent `AgentChatMessage` history, and tool-calling across campaigns, pitches, lead lists, contacts, inbox, credentials, and dashboard analytics.
+
+### Centralized AI Provider Fallback (Gemini -> Groq)
+
+Sendora uses **Google Gemini** as the primary LLM provider and **Groq** (`langchain-groq` in Python / Groq OpenAI-compatible API in Next.js) as the automatic secondary fallback provider across both the LangGraph agent (`apps/agents/src/llm/`) and Next.js AI routes (`apps/sendora-frontend/lib/llm/provider-manager.js`):
+
+- **LangChain/LangGraph Compatibility**: `ResilientChatModel` and `ResilientStructuredRunnable` preserve `.invoke()`, `.ainvoke()`, `.stream()`, `.astream()`, `.bind_tools()`, and `.with_structured_output()` without restarting the LangGraph workflow or duplicating already-executed tool side effects.
+- **Intelligent Error Classification**: Automatically fails over to Groq only on retryable failures (`429` rate limit/quota, `402`, `408` timeout, `500`/`502`/`503`/`504`/`529` server errors, and network/connection failures); non-retryable client, auth, permission, configuration, or schema errors (`400`/`422`, `401`, `403`, `404`) surface cleanly without silent masking.
+- **Secondary Groq Model Step-Down**: When Groq encounters retryable TPM/rate-limit bursts (`429`/`413`), requests can step down from `GROQ_MODEL` (default `openai/gpt-oss-120b`) to `GROQ_FALLBACK_MODEL` (default `openai/gpt-oss-20b`).
+- **Redis-Backed Circuit Breaker & Auto-Recovery**: Tracks Gemini health in Redis (`sendora:ai:health:<provider>:state`, falling back to in-memory tracking if Redis is unavailable), applies differentiated cooldowns (`30s` rate limit, `45s` transient failure, `300s` quota exhaustion), coordinates single-flight `half_open` recovery probes via `sendora:ai:health:<provider>:probe_lock`, and automatically restores Gemini as primary once healthy.
+- **Frontend Transparency & Health Diagnostics**: The Next.js UI remains agnostic to which provider served a response, while `GET /health/llm` on `apps/agents` reports provider states, active models, and configuration status without exposing secrets.
 
 ### Credits, Billing, Onboarding & Auth
 
@@ -100,7 +110,7 @@ flowchart TD
 
     subgraph Data["Data & Queue Layer"]
         DB[(PostgreSQL\nNeon / Prisma 7)]
-        RD[(Redis\nUpstash / Render / Local\nBullMQ + Send Locks)]
+        RD[(Redis\nUpstash / Render / Local\nBullMQ + Locks + AI Circuit Breaker)]
     end
 
     subgraph Mail["Mail Transport & Monitoring"]
@@ -113,9 +123,10 @@ flowchart TD
     API -->|Queue & Diagnostics| BE
     API -->|SSE /chat/stream| AG
     AG -->|Tool Calls| API
+    AG -->|AI Health & Probe Locks| RD
     API -->|Prisma ORM| DB
     BE -->|Prisma ORM| DB
-    BE -->|Queues & Locks| RD
+    BE -->|Queues & Send Locks| RD
     BE -->|Direct SMTP| SMTP
     BE -->|Port 465/587 Blocked Fallback| Relay
     Relay -->|SMTP via Vercel| SMTP
@@ -132,7 +143,7 @@ flowchart TD
 | --- | --- |
 | **Frontend** | Next.js 14 (App Router), React 18, Tailwind CSS, Radix UI, Framer Motion, SWR, Zustand, `@xyflow/react`, `@dnd-kit`, Chart.js / Recharts, React Joyride v3, Jodit |
 | **Backend API & Workers** | Node.js (ESM), Hono 4, TypeScript (`tsx`), BullMQ, `ioredis` |
-| **AI Service** | Python 3.11+, FastAPI, Uvicorn, LangGraph, LangChain, Google Gemini (`GEMINI_API_KEY`) / OpenAI-compatible client, LangSmith |
+| **AI Service & Fallback** | Python 3.11+, FastAPI, Uvicorn, LangGraph, LangChain (`langchain-openai`, `langchain-groq`), Google Gemini primary (`GEMINI_API_KEY`) -> Groq fallback (`GROQ_API_KEY`, `openai/gpt-oss-120b` / `openai/gpt-oss-20b`), Redis circuit breaker, LangSmith |
 | **Database & ORM** | PostgreSQL (Neon / Local), Prisma 7 (`@prisma/adapter-pg`, `pg`) |
 | **Email & Transport** | Nodemailer, ImapFlow, `mailparser`, `email-bounce-parser`, Hogan.js, `html-to-text` |
 | **Integrations** | Google OAuth 2.0, Dodo Payments, MillionVerifier, Trigger.dev |
@@ -151,9 +162,9 @@ denshees/
 │   │   │   ├── (protected)/         # Dashboard, campaigns (leads, CRM, builder, analytics, settings), lists, settings
 │   │   │   └── api/                 # REST endpoints (auth, campaign, contacts, crm, inbox, ai, email/relay, payments)
 │   │   ├── components/              # UI primitives, Kanban CRM, React Flow builder, analytics, Joyride tour
-│   │   ├── lib/                     # Prisma client, Gemini/OpenAI helpers, CRM helpers, SWR fetcher
+│   │   ├── lib/                     # Prisma client, Gemini/OpenAI helpers, LLM fallback manager, CRM helpers, SWR fetcher
 │   │   ├── store/                   # Zustand auth and campaign stores
-│   │   └── __tests__/               # Jest API test suites
+│   │   └── __tests__/               # Jest unit & API test suites (AI fallback, CRM deals, analytics, tour)
 │   │
 │   ├── sendora-backend/             # Hono API + BullMQ campaign & IMAP workers (port 8100)
 │   │   ├── src/
@@ -171,8 +182,10 @@ denshees/
 │   │   └── docker-compose.yml       # Standalone backend + Redis compose file
 │   │
 │   └── agents/                      # Python FastAPI + LangGraph ReAct agent service (port 8050)
-│       ├── src/                     # server.py, agent.py, tools.py, state.py, config.py, db.py
-│       ├── tests/                   # Pytest suites
+│       ├── src/
+│       │   ├── llm/                 # Centralized Gemini -> Groq fallback, circuit breaker, health & error classification
+│       │   └── ...                  # server.py, agent.py, tools.py, state.py, config.py, db.py
+│       ├── tests/                   # Pytest suites (including test_llm_fallback.py)
 │       ├── Dockerfile
 │       └── pyproject.toml
 │
@@ -301,9 +314,15 @@ All global Turborepo build variables are declared in [`turbo.json`](turbo.json).
 | `API_KEY` | Yes | Internal API key |
 | `BACKEND_URL` | Yes | Hono backend URL (`http://localhost:8100` locally or Render URL in production) |
 | `AGENT_URL` | Optional | FastAPI LangGraph service URL (`http://localhost:8000` locally, `http://agents:8050` in Docker) |
-| `GEMINI_API_KEY` | Yes (AI) | Google Gemini API key for AI pitch enhancement (`/api/ai/enhance`) |
-| `GEMINI_MODEL` | Optional | Defaults to `gemini-3.8-flash` |
-| `OPENAI_API_KEY` | Optional | OpenAI key used by `/api/ai/parse-leads` |
+| `GEMINI_API_KEY` | Yes (AI) | Google Gemini API key (primary AI provider for `/api/ai/enhance` and `/api/ai/parse-leads`) |
+| `GEMINI_MODEL` | Optional | `.env.example` sets `gemini-2.5-flash` (code fallback `gemini-3.8-flash`; retired `gemini-2.0-flash` models are auto-blocked) |
+| `GROQ_API_KEY` | Optional (Fallback) | Groq API key for automatic fallback on retryable Gemini quota/rate-limit/server errors |
+| `GROQ_MODEL` | Optional | Primary Groq fallback model (default `openai/gpt-oss-120b`) |
+| `GROQ_FALLBACK_MODEL` | Optional | Secondary Groq model for TPM/rate-limit bursts (default `openai/gpt-oss-20b`) |
+| `AI_PRIMARY_PROVIDER` / `AI_FALLBACK_PROVIDER` | Optional | Provider routing names (defaults `gemini` / `groq`) |
+| `AI_FALLBACK_ENABLED` | Optional | Enable/disable automatic fallback (`true` by default) |
+| `AI_COOLDOWN_RATE_LIMIT_SECONDS` / `AI_COOLDOWN_TRANSIENT_SECONDS` / `AI_COOLDOWN_QUOTA_SECONDS` | Optional | Circuit-breaker cooldown overrides in seconds (defaults `30` / `45` / `300`) |
+| `OPENAI_API_KEY` | Optional | OpenAI fallback (`gpt-4o-mini`) used by `/api/ai/parse-leads` only if neither `GEMINI_API_KEY` nor `GROQ_API_KEY` is set |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Yes (OAuth) | Public Google OAuth 2.0 Web Client ID |
 | `GOOGLE_CLIENT_ID` | Yes (OAuth) | Server-side Google OAuth 2.0 Client ID for token verification |
 | `DODO_PAYMENTS_API_KEY` | Optional | Dodo Payments API key for credit checkout |
@@ -328,8 +347,17 @@ All global Turborepo build variables are declared in [`turbo.json`](turbo.json).
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | Yes | Google Gemini API key (called via Google's OpenAI-compatible endpoint) |
-| `GEMINI_MODEL` | Optional | Defaults to `gemini-3.8-flash` |
+| `GEMINI_API_KEY` | Yes | Google Gemini API key (primary LLM provider via Google's OpenAI-compatible endpoint) |
+| `GEMINI_MODEL` | Optional | `.env.example` sets `gemini-2.5-flash` (code default `gemini-3.8-flash`; retired `gemini-2.0-flash` models are auto-blocked) |
+| `GROQ_API_KEY` | Optional (Fallback) | Groq API key used via `langchain-groq` when Gemini hits quota/rate-limit/server/network errors |
+| `GROQ_MODEL` | Optional | Primary Groq fallback model (default `openai/gpt-oss-120b`) |
+| `GROQ_FALLBACK_MODEL` | Optional | Secondary Groq model for TPM/rate-limit bursts (default `openai/gpt-oss-20b`) |
+| `AI_PRIMARY_PROVIDER` / `AI_FALLBACK_PROVIDER` | Optional | Centralized provider routing (defaults `gemini` / `groq`) |
+| `AI_FALLBACK_ENABLED` | Optional | Toggle automatic fallback (`true` by default) |
+| `AI_REQUEST_TIMEOUT_SECONDS` | Optional | Per-request LLM timeout in seconds (default `30.0`) |
+| `AI_COOLDOWN_RATE_LIMIT_SECONDS` / `AI_COOLDOWN_TRANSIENT_SECONDS` / `AI_COOLDOWN_QUOTA_SECONDS` | Optional | Circuit-breaker cooldown durations in seconds (defaults `30` / `45` / `300`) |
+| `AI_PROBE_TTL_SECONDS` | Optional | Half-open recovery probe lock TTL in seconds (default `30`) |
+| `REDIS_URL` | Optional | Redis URL for distributed AI circuit-breaker state and recovery probe locks (also supports `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`; falls back to in-memory if omitted) |
 | `FRONTEND_URL` / `BACKEND_URL` | Optional | Base URL of the Next.js API server (forwarded automatically from chat requests if omitted) |
 | `DATABASE_URL` | Optional | PostgreSQL connection string |
 | `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_TRACING` | Optional | LangSmith observability configuration |
@@ -363,7 +391,14 @@ Configure a Node Web Service pointing to the monorepo root (or using `apps/sendo
 - **Root Directory**: `apps/sendora-frontend` (or repo root using Turborepo)
 - **Framework Preset**: Next.js
 - **Build Command**: `pnpm --filter @sendora/database db:generate && next build` (handled via `prebuild` in `apps/sendora-frontend/package.json`)
-- **Required Env Vars**: `DATABASE_URL`, `BACKEND_URL`, `JWT_SECRET`, `INTERNAL_RELAY_SECRET`, `API_KEY`, `GEMINI_API_KEY`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_ID`, plus optional payment/Trigger.dev/support variables.
+- **Required Env Vars**: `DATABASE_URL`, `BACKEND_URL`, `JWT_SECRET`, `INTERNAL_RELAY_SECRET`, `API_KEY`, `GEMINI_API_KEY`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_ID`, plus optional `GROQ_API_KEY` / `AI_FALLBACK_ENABLED` and payment/Trigger.dev/support variables.
+
+### 4. AI Agent Service — Python FastAPI (`apps/agents`)
+
+Deploy via `apps/agents/Dockerfile` or directly with `uvicorn src.server:app --host 0.0.0.0 --port 8050` (set `AGENT_URL` on Vercel to point to this service):
+
+- **Required Env Vars**: `GEMINI_API_KEY` (and `GROQ_API_KEY` for automatic Groq fallback), `REDIS_URL` (for shared circuit-breaker state and single-flight recovery probe locks), plus `FRONTEND_URL` if not forwarded by clients.
+- **Health Checks**: `GET /health` (service liveness) and `GET /health/llm` (live Gemini/Groq circuit-breaker status and configured models).
 
 ---
 

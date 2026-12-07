@@ -84,36 +84,6 @@ export default function CampaignLayout({ children }) {
   const { trigger: updateStatus } = useSWRMutation(
     `/api/campaign/${campaignId}`,
     patch,
-    {
-      // Optimistic update
-      onMutate: async (newData) => {
-        // Store the current campaign data to roll back if needed
-        const previousCampaign = currentCampaign;
-
-        // Optimistically update the UI
-        setCurrentCampaign({ ...currentCampaign, status: newData.status });
-
-        // Return the previous campaign data for rollback
-        return { previousCampaign };
-      },
-      // Handle errors and rollback if needed
-      onError: (error, data, context) => {
-        // Rollback to the previous campaign data
-        setCurrentCampaign(context.previousCampaign);
-        toast.error(
-          `Failed to ${data.status === "RUNNING" ? "start" : "pause"} campaign`,
-        );
-      },
-      // Revalidate after successful mutation
-      onSuccess: (data, variables) => {
-        toast.success(
-          `Campaign ${
-            variables.status === "RUNNING" ? "started" : "paused"
-          } successfully`,
-        );
-        mutate(); // Refresh campaign data
-      },
-    },
   );
 
   // Check if campaign has emails
@@ -133,11 +103,26 @@ export default function CampaignLayout({ children }) {
 
     setIsUpdatingStatus(true);
 
+    const previousCampaign = currentCampaign;
     const newStatus =
       currentCampaign.status === "RUNNING" ? "PAUSED" : "RUNNING";
 
+    setCurrentCampaign({ ...currentCampaign, status: newStatus });
+
     try {
-      await updateStatus({ status: newStatus });
+      const updated = await updateStatus({ status: newStatus });
+      const effectiveStatus = updated?.status || newStatus;
+      toast.success(
+        `Campaign ${
+          effectiveStatus === "RUNNING" ? "started" : "paused"
+        } successfully`,
+      );
+      mutate();
+    } catch {
+      setCurrentCampaign(previousCampaign);
+      toast.error(
+        `Failed to ${newStatus === "RUNNING" ? "start" : "pause"} campaign`,
+      );
     } finally {
       setIsUpdatingStatus(false);
     }
